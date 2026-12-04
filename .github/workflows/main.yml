@@ -1,68 +1,233 @@
-name: Extract Trading With Mbi Backend Update
+
+name: Aminbookhouse Flutter CI
 
 on:
-  workflow_dispatch:
   push:
     branches:
       - main
-    paths:
-      - 'Trading-With-Mbi-Backend-Update.zip'
-      - '.github/workflows/main.yml'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  extract-backend:
+  build-android:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify update archive
-        shell: bash
-        run: |
-          set -euo pipefail
-          PACKAGE="Trading-With-Mbi-Backend-Update.zip"
-          test -f "$PACKAGE"
-          unzip -tq "$PACKAGE"
-          unzip -Z1 "$PACKAGE" | grep -Eq '(^|/)backend/'
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
 
-      - name: Extract backend and tests only
+      - name: Discover and extract the complete Flutter source ZIP
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p /tmp/trading-mbi-update
-          unzip -q "Trading-With-Mbi-Backend-Update.zip" -d /tmp/trading-mbi-update
-          SOURCE="/tmp/trading-mbi-update"
-          if [ -d "$SOURCE/Trading-With-Mbi-Backend-Update" ]; then
-            SOURCE="$SOURCE/Trading-With-Mbi-Backend-Update"
-          fi
-          if [ ! -d "$SOURCE/backend" ]; then
-            echo "Expected backend directory was not found."
-            find /tmp/trading-mbi-update -maxdepth 3 -type d -print
+          temp_dir="$(mktemp -d)"
+          trap 'rm -rf "$temp_dir"' EXIT
+
+          mapfile -d '' archives < <(
+            find "$GITHUB_WORKSPACE" -type f -iname '*.zip' \
+              -not -path '*/.git/*' -print0
+          )
+
+          valid_archives=()
+          index=0
+
+          for archive in "${archives[@]}"; do
+            index=$((index + 1))
+            unzip -tq "$archive" >/dev/null 2>&1 || continue
+
+            inspect_dir="$temp_dir/inspect_$index"
+            mkdir -p "$inspect_dir"
+            unzip -q "$archive" -d "$inspect_dir" || continue
+
+            manifest="$(find "$inspect_dir" -type f -name pubspec.yaml \
+              -not -path '*/.dart_tool/*' -print -quit)"
+            entrypoint="$(find "$inspect_dir" -type f -path '*/lib/main.dart' \
+              -print -quit)"
+
+            if [[ -n "$manifest" && -n "$entrypoint" ]]; then
+              valid_archives+=("$archive")
+            fi
+          done
+
+          if [[ "${#valid_archives[@]}" -gt 1 ]]; then
+            echo "More than one complete Flutter source ZIP found; refusing to guess."
+            printf ' - %s\n' "${valid_archives[@]}"
             exit 1
-          fi
-          mkdir -p backend
-          rsync -a "$SOURCE/backend/" backend/
-          if [ -d "$SOURCE/tests" ]; then
-            mkdir -p tests
-            rsync -a "$SOURCE/tests/" tests/
+          elif [[ "${#valid_archives[@]}" -eq 1 ]]; then
+            source_zip="${valid_archives[0]}"
+            extract_dir="$temp_dir/project"
+            mkdir -p "$extract_dir"
+            unzip -q "$source_zip" -d "$extract_dir"
+
+            mapfile -t manifests < <(
+              find "$extract_dir" -type f -name pubspec.yaml \
+                -not -path '*/.dart_tool/*'
+            )
+
+            [[ "${#manifests[@]}" -eq 1 ]] || {
+              echo "Expected exactly one pubspec.yaml."
+              exit 1
+            }
+
+            project_dir="$(dirname "${manifests[0]}")"
+            cp -a "$project_dir/." "$GITHUB_WORKSPACE/"
+
+            echo "Extracted source archive: $source_zip"
+            sha256sum "$source_zip"
+          else
+            echo "No complete source ZIP found; using repository source."
           fi
 
-      - name: Commit backend update
+          git checkout HEAD -- .
+
+          test -f pubspec.yaml
+          test -f lib/main.dart
+          test -f lib/app.dart
+
+          echo "Effective source version:"
+          grep '^version:' pubspec.yaml
+
+          echo "Effective source commit:"
+          git rev-parse HEAD
+
+          echo "Home screen source hash:"
+          sha256sum lib/screens/home_screen.dart
+
+      - name: Generate Android platform files if missing
+        shell: bash
+        run: |
+          if [ ! -d android ]; then
+            flutter create . --platforms=android --project-name aminbookhouse
+          fi
+
+      - name: Set installed app display name
         shell: bash
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A -- backend
-          if [ -d tests ]; then
-            git add -A -- tests
-          fi
-          if ! git diff --cached --quiet; then
-            git commit -m "Apply Trading With Mbi backend update"
-            git push
-          else
-            echo "No backend changes to commit."
-          fi
+          manifest="android/app/src/main/AndroidManifest.xml"
+          test -f "$manifest"
+
+          python3 - "$manifest" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          path = Path(sys.argv[1])
+          text = path.read_text(encoding="utf-8")
+
+          updated, count = re.subn(
+              r'(android:label\s*=\s*)"[^"]*"',
+              r'\1"Aminbookhouse"',
+              text,
+              count=1,
+          )
+
+          if count != 1:
+              raise SystemExit(
+                  "Could not find android:label in AndroidManifest.xml"
+              )
+
+          path.write_text(updated, encoding="utf-8")
+          print("Android launcher label set to Aminbookhouse")
+          PY
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Remove old launcher icon resources before regeneration
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f android/app/src/main/res/mipmap-*/ic_launcher.png
+          rm -f android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+          rm -f android/app/src/main/res/drawable-*/ic_launcher_foreground.png
+          rm -f android/app/src/main/res/values/ic_launcher_background.xml
+          echo "Old generated launcher icon files removed."
+
+      - name: Generate Android launcher icons
+        run: dart run flutter_launcher_icons
+
+      - name: Verify generated launcher icon resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s android/app/src/main/res/mipmap-hdpi/ic_launcher.png
+          test -s android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+          test -s android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+
+          echo "Generated launcher icon files:"
+          find android/app/src/main/res -type f -name '*ic_launcher*'
+
+          echo "Adaptive launcher configuration:"
+          cat android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Run tests
+        run: flutter test
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Prepare APK and release information
+        id: release_info
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          output_dir="build/app/outputs/flutter-apk"
+          test -s "$output_dir/app-release.apk"
+
+          cp "$output_dir/app-release.apk" \
+            "$output_dir/Aminbookhouse.apk"
+
+          version_line="$(grep '^version:' pubspec.yaml | head -n 1)"
+          version_value="${version_line#version:}"
+          version_value="$(echo "$version_value" | tr -d ' "'"'"'')"
+
+          version_name="${version_value%%+*}"
+          release_tag="v${version_name}-build${GITHUB_RUN_NUMBER}"
+
+          echo "version_name=$version_name" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
+
+          echo "Release version: $version_name"
+          echo "Release tag: $release_tag"
+
+          ls -lh "$output_dir/Aminbookhouse.apk"
+          sha256sum "$output_dir/Aminbookhouse.apk"
+
+      - name: Upload APK as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aminbookhouse-apk-${{ steps.release_info.outputs.version_name }}-${{ github.run_number }}
+          path: build/app/outputs/flutter-apk/Aminbookhouse.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish APK as GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_info.outputs.release_tag }}
+          name: Aminbookhouse ${{ steps.release_info.outputs.version_name }} (Build ${{ github.run_number }})
+          body: |
+            Automatic Android release of Aminbookhouse.
+
+            Version: ${{ steps.release_info.outputs.version_name }}
+            Build: ${{ github.run_number }}
+            Commit: ${{ github.sha }}
+
+            Download Aminbookhouse.apk from the Assets section below.
+          files: build/app/outputs/flutter-apk/Aminbookhouse.apk
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          make_latest: true

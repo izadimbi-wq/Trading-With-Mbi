@@ -1,3 +1,4 @@
+
 package com.tradingai.app
 
 import android.os.Bundle
@@ -48,6 +49,19 @@ private val FOREX_PAIRS = listOf(
 
 private val TRADING_SYMBOLS =
     listOf("XAUUSD", "XAGUSD") + FOREX_PAIRS
+
+private enum class AnalysisTimeframe(
+    val title: String,
+    val interval: String
+) {
+    M1("M1", "1m"),
+    M5("M5", "5m"),
+    M15("M15", "15m"),
+    M30("M30", "30m"),
+    H1("H1", "1h"),
+    H4("H4", "4h"),
+    D1("D1", "1d")
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,6 +116,10 @@ private fun TradingDashboard() {
         mutableStateOf(DashboardTab.SYMBOLS)
     }
 
+    var selectedTimeframe by rememberSaveable {
+        mutableStateOf(AnalysisTimeframe.M5)
+    }
+
     var refresh by remember {
         mutableIntStateOf(0)
     }
@@ -119,7 +137,7 @@ private fun TradingDashboard() {
         balance.isFinite() &&
         balance > 0.0
 
-    // مسیر اول: دریافت مستقل قیمت
+    // مسیر اول: دریافت مستقل و سریع قیمت
     LaunchedEffect(symbol, refresh) {
 
         while (isActive) {
@@ -152,8 +170,14 @@ private fun TradingDashboard() {
         }
     }
 
-    // مسیر دوم: تحلیل مستقل از قیمت
-    LaunchedEffect(symbol, balanceText, validBalance, refresh) {
+    // مسیر دوم: تحلیل مستقل با تایم‌فریم انتخاب‌شده
+    LaunchedEffect(
+        symbol,
+        balanceText,
+        validBalance,
+        selectedTimeframe,
+        refresh
+    ) {
 
         while (isActive) {
 
@@ -183,7 +207,11 @@ private fun TradingDashboard() {
                     )
 
                     val result = withContext(Dispatchers.IO) {
-                        loadAnalysis(symbol, balance!!)
+                        loadAnalysis(
+                            symbol = symbol,
+                            accountBalance = balance!!,
+                            timeframe = selectedTimeframe
+                        )
                     }
 
                     state = state.copy(
@@ -200,10 +228,7 @@ private fun TradingDashboard() {
                     state = state.copy(
                         analysisLoading = false,
                         analysisError = e.message
-                            ?: "خطای تحلیل"
-                    )
-
-                    state = state.copy(
+                            ?: "خطای تحلیل",
                         analysis = JSONObject()
                             .put("signal", "NO TRADE")
                             .put(
@@ -319,7 +344,22 @@ private fun TradingDashboard() {
                     AnalysisScreen(
                         symbol = symbol,
                         balance = balance,
-                        state = state
+                        state = state,
+                        selectedTimeframe = selectedTimeframe,
+                        onTimeframeChange = { newTimeframe ->
+
+                            if (selectedTimeframe != newTimeframe) {
+
+                                selectedTimeframe = newTimeframe
+
+                                // جلوگیری از نمایش سیگنال تایم‌فریم قبلی
+                                state = state.copy(
+                                    analysis = null,
+                                    analysisLoading = true,
+                                    analysisError = null
+                                )
+                            }
+                        }
                     )
                 }
             }
@@ -595,183 +635,246 @@ private fun SymbolsScreen(
 private fun AnalysisScreen(
     symbol: String,
     balance: Double?,
-    state: ScreenState
+    state: ScreenState,
+    selectedTimeframe: AnalysisTimeframe,
+    onTimeframeChange: (AnalysisTimeframe) -> Unit
 ) {
 
-    Card(
-        Modifier.fillMaxWidth()
+    Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
 
-        Column(
-            Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Card(
+            Modifier.fillMaxWidth()
         ) {
 
-            Text(
-                "تحلیل و سیگنال",
-                style = MaterialTheme.typography.titleLarge
-            )
+            Column(
+                Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
 
-            Text("نماد: $symbol")
+                Text(
+                    "تحلیل و سیگنال",
+                    style = MaterialTheme.typography.titleLarge
+                )
 
-            if (state.analysisLoading && state.analysis == null) {
+                Text("نماد: $symbol")
 
-                CircularProgressIndicator()
-                Text("در انتظار دریافت تحلیل…")
+                Text(
+                    "انتخاب تایم‌فریم",
+                    style = MaterialTheme.typography.titleMedium
+                )
 
-            } else {
+                AnalysisTimeframe.entries
+                    .toList()
+                    .chunked(3)
+                    .forEach { group ->
 
-                val a = state.analysis
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement =
+                                Arrangement.spacedBy(6.dp)
+                        ) {
 
-                if (a == null) {
+                            group.forEach { timeframe ->
 
-                    Text("هنوز پاسخی دریافت نشده است.")
+                                FilterChip(
+                                    selected =
+                                        selectedTimeframe == timeframe,
+                                    onClick = {
+                                        onTimeframeChange(timeframe)
+                                    },
+                                    label = {
+                                        Text(timeframe.title)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                Text(
+                    "تایم‌فریم فعال: ${selectedTimeframe.title}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+
+        Card(
+            Modifier.fillMaxWidth()
+        ) {
+
+            Column(
+                Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+
+                Text(
+                    "نتیجه تحلیل",
+                    style = MaterialTheme.typography.titleLarge
+                )
+
+                Text("نماد: $symbol")
+                Text("تایم‌فریم: ${selectedTimeframe.title}")
+
+                if (state.analysisLoading && state.analysis == null) {
+
+                    CircularProgressIndicator()
+                    Text("در حال دریافت تحلیل برای ${selectedTimeframe.title}…")
 
                 } else {
 
-                    val signal = a.optString(
-                        "signal",
-                        "NO TRADE"
-                    ).uppercase(Locale.US)
+                    val a = state.analysis
 
-                    val plan = a.optJSONObject("trade_plan")
+                    if (a == null) {
 
-                    val validPlan =
-                        plan != null &&
-                        plan.optString("status") ==
-                            "ACCEPT_FOR_REVIEW" &&
-                        signal in listOf("BUY", "SELL")
-
-                    if (!validPlan) {
-
-                        val signalStatus = a.optString(
-                            "signal_status",
-                            "NO_TRADE"
-                        )
-
-                        val signalReason = a.optString(
-                            "signal_reason"
-                        ).trim().ifBlank {
-
-                            when (signalStatus) {
-
-                                "INVALID_ACCOUNT_BALANCE" ->
-                                    "موجودی حساب معتبر نیست."
-
-                                "NO_VALID_CANDLES" ->
-                                    "داده کندل معتبر دریافت نشده است."
-
-                                "ANALYSIS_REQUEST_FAILED" ->
-                                    "ارتباط با موتور تحلیل برقرار نشد."
-
-                                else ->
-                                    "شرایط ورود معتبر نیست. فعلاً معامله نکنید."
-                            }
-                        }
-
-                        Text(
-                            "NO TRADE",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = Color(0xFFE0A020)
-                        )
-
-                        HorizontalDivider()
-
-                        Text(
-                            signalReason,
-                            style = MaterialTheme.typography.bodyLarge
-                        )
-
-                        Text(
-                            "وضعیت تحلیل: $signalStatus",
-                            style = MaterialTheme.typography.labelSmall
-                        )
+                        Text("هنوز پاسخی دریافت نشده است.")
 
                     } else {
 
-                        val direction =
-                            if (signal == "BUY")
-                                "خرید (BUY)"
-                            else
-                                "فروش (SELL)"
+                        val signal = a.optString(
+                            "signal",
+                            "NO TRADE"
+                        ).uppercase(Locale.US)
 
-                        val signalColor =
-                            if (signal == "BUY")
-                                Color(0xFF16834A)
-                            else
-                                Color(0xFFC62828)
+                        val plan = a.optJSONObject("trade_plan")
 
-                        val entry = plan!!.optDouble(
-                            "entry_price",
-                            Double.NaN
-                        )
+                        val validPlan =
+                            plan != null &&
+                            plan.optString("status") ==
+                                "ACCEPT_FOR_REVIEW" &&
+                            signal in listOf("BUY", "SELL")
 
-                        val stop = plan.optDouble(
-                            "stop_loss",
-                            Double.NaN
-                        )
+                        if (!validPlan) {
 
-                        val target = plan.optDouble(
-                            "take_profit",
-                            Double.NaN
-                        )
-
-                        val lots = plan.opt(
-                            "lots"
-                        )?.toString() ?: "—"
-
-                        val risk = a.optJSONObject(
-                            "account_risk_profile"
-                        )?.optString("risk_percent") ?: "—"
-
-                        val ratio =
-                            if (
-                                entry.isFinite() &&
-                                stop.isFinite() &&
-                                target.isFinite() &&
-                                kotlin.math.abs(entry - stop) > 0.0
-                            ) {
-
-                                String.format(
-                                    Locale.US,
-                                    "%.2f : 1",
-                                    kotlin.math.abs(target - entry) /
-                                        kotlin.math.abs(entry - stop)
-                                )
-
-                            } else "—"
-
-                        val validity = a.optString(
-                            "validity_duration",
-                            a.optString(
-                                "valid_for",
-                                a.optString("signal_validity", "—")
+                            val signalStatus = a.optString(
+                                "signal_status",
+                                "NO_TRADE"
                             )
-                        )
 
-                        Text(
-                            direction,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = signalColor
-                        )
+                            val signalReason = a.optString(
+                                "signal_reason"
+                            ).trim().ifBlank {
 
-                        HorizontalDivider()
+                                when (signalStatus) {
 
-                        RowValue("قیمت ورود", price(symbol, entry))
-                        RowValue("حد سود (TP)", price(symbol, target))
-                        RowValue("حد ضرر (SL)", price(symbol, stop))
-                        RowValue("مدت اعتبار سیگنال", validity)
-                        RowValue("حجم معامله", lots)
+                                    "INVALID_ACCOUNT_BALANCE" ->
+                                        "موجودی حساب معتبر نیست."
 
-                        RowValue(
-                            "درصد ریسک",
-                            if (risk == "—") risk else "$risk%"
-                        )
+                                    "NO_VALID_CANDLES" ->
+                                        "داده کندل معتبر دریافت نشده است."
 
-                        RowValue(
-                            "نسبت ریسک به بازده",
-                            ratio
-                        )
+                                    "ANALYSIS_REQUEST_FAILED" ->
+                                        "ارتباط با موتور تحلیل برقرار نشد."
+
+                                    else ->
+                                        "شرایط ورود معتبر نیست. فعلاً معامله نکنید."
+                                }
+                            }
+
+                            Text(
+                                "NO TRADE",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = Color(0xFFE0A020)
+                            )
+
+                            HorizontalDivider()
+
+                            Text(
+                                signalReason,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+
+                            Text(
+                                "وضعیت تحلیل: $signalStatus",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+
+                        } else {
+
+                            val direction =
+                                if (signal == "BUY")
+                                    "خرید (BUY)"
+                                else
+                                    "فروش (SELL)"
+
+                            val signalColor =
+                                if (signal == "BUY")
+                                    Color(0xFF16834A)
+                                else
+                                    Color(0xFFC62828)
+
+                            val entry = plan!!.optDouble(
+                                "entry_price",
+                                Double.NaN
+                            )
+
+                            val stop = plan.optDouble(
+                                "stop_loss",
+                                Double.NaN
+                            )
+
+                            val target = plan.optDouble(
+                                "take_profit",
+                                Double.NaN
+                            )
+
+                            val lots = plan.opt(
+                                "lots"
+                            )?.toString() ?: "—"
+
+                            val risk = a.optJSONObject(
+                                "account_risk_profile"
+                            )?.optString("risk_percent") ?: "—"
+
+                            val ratio =
+                                if (
+                                    entry.isFinite() &&
+                                    stop.isFinite() &&
+                                    target.isFinite() &&
+                                    kotlin.math.abs(entry - stop) > 0.0
+                                ) {
+
+                                    String.format(
+                                        Locale.US,
+                                        "%.2f : 1",
+                                        kotlin.math.abs(target - entry) /
+                                            kotlin.math.abs(entry - stop)
+                                    )
+
+                                } else "—"
+
+                            val validity = a.optString(
+                                "validity_duration",
+                                a.optString(
+                                    "valid_for",
+                                    a.optString("signal_validity", "—")
+                                )
+                            )
+
+                            Text(
+                                direction,
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = signalColor
+                            )
+
+                            HorizontalDivider()
+
+                            RowValue("قیمت ورود", price(symbol, entry))
+                            RowValue("حد سود (TP)", price(symbol, target))
+                            RowValue("حد ضرر (SL)", price(symbol, stop))
+                            RowValue("مدت اعتبار سیگنال", validity)
+                            RowValue("حجم معامله", lots)
+
+                            RowValue(
+                                "درصد ریسک",
+                                if (risk == "—") risk else "$risk%"
+                            )
+
+                            RowValue(
+                                "نسبت ریسک به بازده",
+                                ratio
+                            )
+                        }
                     }
                 }
             }
@@ -855,11 +958,13 @@ private fun loadQuote(symbol: String): Quote {
 
 private fun loadAnalysis(
     symbol: String,
-    accountBalance: Double
+    accountBalance: Double,
+    timeframe: AnalysisTimeframe
 ): JSONObject {
 
     val response = getJson(
-        "$API_BASE/api/v1/market/$symbol/ohlc?interval=5m&limit=100"
+        "$API_BASE/api/v1/market/$symbol/ohlc" +
+            "?interval=${timeframe.interval}&limit=100"
     )
 
     val bars = response.optJSONArray("bars")
@@ -920,7 +1025,7 @@ private fun loadAnalysis(
 
     val payload = JSONObject()
         .put("symbol", symbol)
-        .put("timeframe", "M5")
+        .put("timeframe", timeframe.name)
         .put("candles", requestCandles)
         .put("balance", accountBalance)
         .put("risk_percent", ACCOUNT_RISK_PERCENT)
